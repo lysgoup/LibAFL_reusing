@@ -24,10 +24,15 @@ pub mod meta;
 pub mod origin;
 pub mod pool;
 pub mod stage;
+pub mod weight;
 
 pub use energy::ReusingEnergyStage;
 pub use meta::{FromSeed, ReusingCursors};
 pub use origin::{Origin, OriginFeedback, OriginMutator, StageLabel};
+pub use weight::{
+    ReusingRemaining, ReusingWeightTestcaseScore, ReusingWeightedScheduler, REUSING_WEIGHT_BETA,
+    REUSING_WEIGHT_REFRESH,
+};
 pub use pool::ReusingPool;
 pub use stage::{Ablation, ReusingStage};
 

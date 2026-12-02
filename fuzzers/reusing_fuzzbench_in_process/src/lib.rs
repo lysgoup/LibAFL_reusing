@@ -19,18 +19,16 @@ use std::{
 use clap::{Arg, Command};
 use libafl::{
     corpus::{Corpus, InMemoryOnDiskCorpus, OnDiskCorpus},
-    events::SimpleRestartingEventManager,
+    events::{ProgressReporter, SimpleRestartingEventManager},
     executors::{inprocess::InProcessExecutor, ExitKind},
     feedback_or,
     feedbacks::{CrashFeedback, MaxMapFeedback, TimeFeedback},
-    fuzzer::{Fuzzer, StdFuzzer},
+    fuzzer::{Fuzzer, HasScheduler, StdFuzzer},
     inputs::{BytesInput, HasTargetBytes, Input},
     monitors::{SimpleMonitor, OnDiskTOMLMonitor},
     mutators::{scheduled::havoc_mutations, tokens_mutations, StdMOptMutator, Tokens},
     observers::{CanTrack, HitcountsMapObserver, TimeObserver},
-    schedulers::{
-        powersched::PowerSchedule, IndexesLenTimeMinimizerScheduler, StdWeightedScheduler,
-    },
+    schedulers::{powersched::PowerSchedule, IndexesLenTimeMinimizerScheduler},
     stages::{calibrate::CalibrationStage, power::StdPowerMutationalStage},
     state::{HasCorpus, StdState},
     Error, HasMetadata,
@@ -49,7 +47,8 @@ use libafl_targets::{libfuzzer_initialize, libfuzzer_test_one_input, std_edges_m
 #[cfg(unix)]
 use nix::unistd::dup;
 use reusing_core::{
-    Ablation, FromSeed, OriginFeedback, ReusingEnergyStage, ReusingStage, StageLabel,
+    Ablation, FromSeed, OriginFeedback, ReusingEnergyStage, ReusingStage, ReusingWeightedScheduler,
+    StageLabel, REUSING_WEIGHT_REFRESH,
 };
 
 /// The power stage's ceiling on one draw, `HAVOC_MAX_MULT * 100` in
@@ -367,7 +366,11 @@ fn fuzz(
     // A minimization+queue policy to get testcasess from the corpus
     let scheduler = IndexesLenTimeMinimizerScheduler::new(
         &edges_observer,
-        StdWeightedScheduler::with_schedule(&mut state, &edges_observer, Some(PowerSchedule::FAST)),
+        ReusingWeightedScheduler::with_schedule(
+            &mut state,
+            &edges_observer,
+            Some(PowerSchedule::FAST),
+        ),
     );
 
     // A fuzzer with feedbacks and a corpus scheduler
@@ -481,10 +484,22 @@ fn fuzz(
     // reopen file to make sure we're at the end
     log.replace(OpenOptions::new().append(true).create(true).open(logfile)?);
 
-    fuzzer.fuzz_loop(&mut stages, &mut executor, &mut state, &mut mgr)?;
-
-    // Never reached
-    Ok(())
+    // `fuzz_loop`, plus a periodic alias-table rebuild: the reusing weight
+    // bonus (`ReusingRemaining`) drifts as the stage consumes pool values,
+    // and on a saturated corpus the adds that would invalidate the table are
+    // rare. One rebuild per REUSING_WEIGHT_REFRESH schedulings is noise next
+    // to the stage work those schedulings do.
+    let monitor_timeout = Duration::from_secs(15);
+    loop {
+        for _ in 0..REUSING_WEIGHT_REFRESH {
+            mgr.maybe_report_progress(&mut state, monitor_timeout)?;
+            fuzzer.fuzz_one(&mut stages, &mut executor, &mut state, &mut mgr)?;
+        }
+        fuzzer
+            .scheduler_mut()
+            .base_mut()
+            .invalidate_alias_table();
+    }
 }
 
 /// Each seed's testcase name back to its filename.

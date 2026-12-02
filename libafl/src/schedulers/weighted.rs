@@ -147,6 +147,13 @@ where
         &self.strat
     }
 
+    /// Marks the alias table stale, so the next draw recomputes every weight.
+    /// For weights that change without a corpus add (e.g. state an external
+    /// stage keeps); an add already invalidates the table by itself.
+    pub fn invalidate_alias_table(&mut self) {
+        self.table_invalidated = true;
+    }
+
     /// Create a new alias table when the fuzzer finds a new corpus entry
     #[allow(
         clippy::unused_self,

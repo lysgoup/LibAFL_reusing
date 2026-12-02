@@ -31,6 +31,7 @@ use crate::{
     meta::ReusingCursors,
     origin::{PendingOrigin, PendingWrite},
     pool::ReusingPool,
+    weight::ReusingRemaining,
     MAX_EXEC, MIN_EXEC, TRIES_PER_RANGE_SET,
 };
 
@@ -177,15 +178,22 @@ where
         }
 
         let Some((name, map, mut cursors)) = self.taint_for_current(state)? else {
+            // Retired, no taint, or no filename: either way this entry has no
+            // pool left for the weight bonus to count.
+            set_remaining(state, 0.0)?;
             return Ok(());
         };
 
-        // Which sets can actually be written to, and with what.
+        // Which sets can actually be written to, and with what. `total_pool`
+        // counts every value a usable set ever had, consumed or not: the
+        // denominator of the remaining share the weight bonus reads.
+        let mut total_pool: usize = 0;
         let mut live: Vec<LiveSet> = map
             .sets
             .iter()
             .filter_map(|set| {
                 let bucket = self.pool.bucket(&set.pattern())?;
+                total_pool += bucket.entries.len();
                 let cursor = cursors.get(set.idx);
 
                 (bucket.entries.len() as u32 > cursor).then_some(LiveSet {
@@ -208,6 +216,7 @@ where
             log::debug!("reusing: retired, nothing left in the pool for its sets");
             cursors.set_done();
             self.stats.retired += 1;
+            set_remaining(state, 0.0)?;
             return save_cursors(state, cursors);
         }
 
@@ -313,6 +322,13 @@ where
                 .set_done();
             self.stats.retired += 1;
         }
+
+        let frac = if remaining <= total {
+            0.0
+        } else {
+            (remaining - spent) as f64 / total_pool.max(1) as f64
+        };
+        set_remaining(state, frac)?;
 
         Ok(())
     }
@@ -423,6 +439,22 @@ where
     I: Input,
 {
     state.current_testcase_mut()?.add_metadata(cursors);
+    Ok(())
+}
+
+/// Records the current testcase's remaining-pool share for
+/// [`crate::weight::ReusingWeightTestcaseScore`].
+fn set_remaining<S, I>(state: &mut S, frac: f64) -> Result<(), Error>
+where
+    S: HasCurrentTestcase<I> + HasMetadata,
+    I: Input,
+{
+    let mut testcase = state.current_testcase_mut()?;
+    if let Ok(meta) = testcase.metadata_mut::<ReusingRemaining>() {
+        meta.frac = frac;
+    } else {
+        testcase.add_metadata(ReusingRemaining { frac });
+    }
     Ok(())
 }
 
