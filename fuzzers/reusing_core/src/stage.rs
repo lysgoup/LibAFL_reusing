@@ -168,13 +168,19 @@ where
         // after a successful visit, so a corpus that silently takes one of
         // the early exits below still shows up as no_taint/retired counts.
         if self.stats.calls % 200 == 1 {
+            let (exhausted, total) = state
+                .metadata_map()
+                .get::<ReusingLiveness>()
+                .map_or((0, 0), |l| (l.seeds_exhausted, l.seeds_total));
             log::info!(
-                "reusing: calls={} visits={} execs={} retired={} no_taint={}",
+                "reusing: calls={} visits={} execs={} retired={} no_taint={} exhausted={}/{}",
                 self.stats.calls,
                 self.stats.visits,
                 self.stats.execs,
                 self.stats.retired,
-                self.stats.no_taint
+                self.stats.no_taint,
+                exhausted,
+                total
             );
         }
 

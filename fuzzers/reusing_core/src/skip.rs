@@ -82,6 +82,9 @@ where
     CS: UsesState,
 {
     inner: IndexesLenTimeMinimizerScheduler<CS, O>,
+    /// Draws so far, for the periodic log line. Not persisted: a restarted
+    /// process logs from zero again, and the line says so itself.
+    nexts: u64,
 }
 
 impl<CS, O> UsesState for ReusingMinimizerScheduler<CS, O>
@@ -102,6 +105,7 @@ where
     pub fn new(observer: &O, base: CS) -> Self {
         Self {
             inner: IndexesLenTimeMinimizerScheduler::new(observer, base),
+            nexts: 0,
         }
     }
 
@@ -191,6 +195,26 @@ where
     fn next(&mut self, state: &mut Self::State) -> Result<CorpusId, Error> {
         let (winners, live) = self.cull_counting(state)?;
         let skip = self.skip_prob(state, winners, live);
+
+        // The relaxation's trajectory, for the post-hoc check that the
+        // retired share really moved the selection; same logfile as the
+        // stage's own counters.
+        self.nexts += 1;
+        if self.nexts % 1024 == 1 {
+            let (exhausted, total) = state
+                .metadata_map()
+                .get::<ReusingLiveness>()
+                .map_or((0, 0), |l| (l.seeds_exhausted, l.seeds_total));
+            log::info!(
+                "reusing_sched: nexts={} winners={} live={} skip={:.3} exhausted={}/{}",
+                self.nexts,
+                winners,
+                live,
+                skip,
+                exhausted,
+                total
+            );
+        }
 
         let mut id = self.inner.base_mut().next(state)?;
         while {
