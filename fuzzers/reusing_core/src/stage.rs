@@ -28,9 +28,10 @@ use libafl_bolts::rands::Rand;
 
 use crate::{
     dtaint::TaintMap,
-    meta::ReusingCursors,
+    meta::{FromSeed, ReusingCursors},
     origin::{PendingOrigin, PendingWrite},
     pool::ReusingPool,
+    skip::ReusingLiveness,
     weight::ReusingRemaining,
     MAX_EXEC, MIN_EXEC, TRIES_PER_RANGE_SET,
 };
@@ -443,17 +444,38 @@ where
 }
 
 /// Records the current testcase's remaining-pool share for
-/// [`crate::weight::ReusingWeightTestcaseScore`].
+/// [`crate::weight::ReusingWeightTestcaseScore`], and counts a seed whose
+/// share crosses to zero into [`ReusingLiveness`] -- once, since the share
+/// never rises again (an unvisited seed counts as full, so the first write
+/// of 0.0 is the crossing).
 fn set_remaining<S, I>(state: &mut S, frac: f64) -> Result<(), Error>
 where
     S: HasCurrentTestcase<I> + HasMetadata,
     I: Input,
 {
     let mut testcase = state.current_testcase_mut()?;
+    let prev = match testcase.metadata::<ReusingRemaining>() {
+        Ok(meta) => meta.frac,
+        Err(_) => {
+            if testcase.has_metadata::<FromSeed>() {
+                1.0
+            } else {
+                0.0
+            }
+        }
+    };
     if let Ok(meta) = testcase.metadata_mut::<ReusingRemaining>() {
         meta.frac = frac;
     } else {
         testcase.add_metadata(ReusingRemaining { frac });
+    }
+    let crossed = prev > 0.0 && frac == 0.0 && testcase.has_metadata::<FromSeed>();
+    drop(testcase);
+
+    if crossed {
+        state
+            .metadata_or_insert_with(ReusingLiveness::default)
+            .seeds_exhausted += 1;
     }
     Ok(())
 }

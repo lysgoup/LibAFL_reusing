@@ -28,7 +28,7 @@ use libafl::{
     monitors::{SimpleMonitor, OnDiskTOMLMonitor},
     mutators::{scheduled::havoc_mutations, tokens_mutations, StdMOptMutator, Tokens},
     observers::{CanTrack, HitcountsMapObserver, TimeObserver},
-    schedulers::{powersched::PowerSchedule, IndexesLenTimeMinimizerScheduler},
+    schedulers::powersched::PowerSchedule,
     stages::{calibrate::CalibrationStage, power::StdPowerMutationalStage},
     state::{HasCorpus, StdState},
     Error, HasMetadata,
@@ -47,8 +47,9 @@ use libafl_targets::{libfuzzer_initialize, libfuzzer_test_one_input, std_edges_m
 #[cfg(unix)]
 use nix::unistd::dup;
 use reusing_core::{
-    Ablation, FromSeed, OriginFeedback, ReusingEnergyStage, ReusingStage, ReusingWeightedScheduler,
-    StageLabel, REUSING_WEIGHT_REFRESH,
+    Ablation, FromSeed, OriginFeedback, ReusingEnergyStage, ReusingLiveness,
+    ReusingMinimizerScheduler, ReusingStage, ReusingWeightedScheduler, StageLabel,
+    REUSING_WEIGHT_REFRESH,
 };
 
 /// The power stage's ceiling on one draw, `HAVOC_MAX_MULT * 100` in
@@ -363,8 +364,10 @@ fn fuzz(
 
     let power = StdPowerMutationalStage::new(mutator);
 
-    // A minimization+queue policy to get testcasess from the corpus
-    let scheduler = IndexesLenTimeMinimizerScheduler::new(
+    // A minimization+queue policy to get testcasess from the corpus; the
+    // reusing variant relaxes the non-favored skip as the favored pools
+    // retire (reusing_core::skip).
+    let scheduler = ReusingMinimizerScheduler::new(
         &edges_observer,
         ReusingWeightedScheduler::with_schedule(
             &mut state,
@@ -459,6 +462,7 @@ fn fuzz(
         // the corpus back from the serialized state, marks and finds
         // included, and must not mark the finds.
         let seed_ids: Vec<_> = state.corpus().ids().collect();
+        let seeds_total = seed_ids.len() as u64;
         for id in seed_ids {
             state
                 .corpus()
@@ -466,6 +470,13 @@ fn fuzz(
                 .borrow_mut()
                 .add_metadata(FromSeed);
         }
+
+        // The skip relaxation's global gate: once the stage has exhausted
+        // this many seeds, reusing is over and the skip returns to stock.
+        state.add_metadata(ReusingLiveness {
+            seeds_total,
+            seeds_exhausted: 0,
+        });
     }
 
     let signal_dir = corpus_dir.join("signal");

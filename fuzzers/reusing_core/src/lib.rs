@@ -23,12 +23,16 @@ pub mod energy;
 pub mod meta;
 pub mod origin;
 pub mod pool;
+pub mod skip;
 pub mod stage;
 pub mod weight;
 
 pub use energy::ReusingEnergyStage;
 pub use meta::{FromSeed, ReusingCursors};
 pub use origin::{Origin, OriginFeedback, OriginMutator, StageLabel};
+pub use skip::{
+    ReusingLiveness, ReusingMinimizerScheduler, SKIP_NON_FAVORED_MAX, SKIP_NON_FAVORED_MIN,
+};
 pub use weight::{
     ReusingRemaining, ReusingWeightTestcaseScore, ReusingWeightedScheduler, REUSING_WEIGHT_BETA,
     REUSING_WEIGHT_REFRESH,
