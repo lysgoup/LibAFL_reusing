@@ -23,6 +23,7 @@ pub mod energy;
 pub mod meta;
 pub mod origin;
 pub mod pool;
+pub mod rarity;
 pub mod stage;
 
 pub use energy::ReusingEnergyStage;

@@ -31,6 +31,7 @@ use crate::{
     meta::ReusingCursors,
     origin::{PendingOrigin, PendingWrite},
     pool::ReusingPool,
+    rarity::SiteFreq,
     MAX_EXEC, MIN_EXEC, TRIES_PER_RANGE_SET,
 };
 
@@ -42,6 +43,10 @@ pub struct ReusingStage<E, EM, Z> {
     dir: PathBuf,
     /// `value_pool.dict` and `unsolved_condition`, loaded once.
     pool: ReusingPool,
+    /// Corpus-wide site rarity, counted over the scan's `.dtaint`s once at
+    /// startup; orders each visit's live sets rarest-first (see
+    /// crate::rarity for the measurement this rests on).
+    site_freq: SiteFreq,
     /// Testcase name back to the name the scan keyed the `.dtaint` by.
     ///
     /// LibAFL names a corpus entry by a hash of its bytes and drops the path
@@ -103,10 +108,17 @@ impl<E, EM, Z> ReusingStage<E, EM, Z> {
     /// afterwards.
     pub fn new(dir: PathBuf, seed_names: HashMap<String, String>) -> Result<Self, Error> {
         let pool = ReusingPool::load(&dir).map_err(|e| Error::illegal_argument(e.to_string()))?;
+        let site_freq = SiteFreq::load(&dir);
+        log::info!(
+            "reusing_siterank: {} cmpids counted over {} dtaints",
+            site_freq.len(),
+            site_freq.dtaints
+        );
 
         Ok(Self {
             dir,
             pool,
+            site_freq,
             seed_names,
             ablation: Ablation::default(),
             stats: StageStats::default(),
@@ -193,9 +205,18 @@ where
                     ranges: &set.ranges,
                     bucket,
                     cursor,
+                    rarity: self.site_freq.rarity_of(&set.sites),
                 })
             })
             .collect();
+
+        // Rarest site first. On a corpus big enough that the campaign never
+        // tries every set, the visiting order decides which sets get tried at
+        // all, and the branch-opening writes sit overwhelmingly on rare sites
+        // (see crate::rarity). A pure reordering: common sets still follow in
+        // the same round-robin, their cursors intact, so nothing is starved
+        // -- only deferred.
+        live.sort_by_key(|l| l.rarity);
 
         // Budget is per live set, not per site: sites reading the same bytes
         // already share a set, and a set with nothing left in the pool would
@@ -403,6 +424,8 @@ struct LiveSet<'a> {
     bucket: &'a crate::pool::ValueBucket,
     /// Next untried entry in `bucket`.
     cursor: u32,
+    /// The rarest site's corpus seed count (crate::rarity); the visit order.
+    rarity: u32,
 }
 
 impl<'a> LiveSet<'a> {
