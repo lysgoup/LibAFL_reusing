@@ -156,6 +156,24 @@ impl TaintMap {
     }
 }
 
+/// The distinct cmpids of this file's tainted conds, for corpus-wide rarity
+/// counting (see crate::rarity). Cond records only -- no tag table, no range
+/// folding -- so a whole corpus can be counted at startup.
+pub fn tainted_cmpids(buf: &[u8]) -> Result<Vec<u32>, LoadError> {
+    let header = parse_header(buf)?;
+    let mut seen = std::collections::HashSet::with_capacity(64);
+
+    for i in 0..header.n_conds {
+        let off = HEADER_LEN + i * COND_LEN;
+        let lb1 = u32_at(buf, off + 32);
+        let lb2 = u32_at(buf, off + 36);
+        if lb1 != 0 || lb2 != 0 {
+            seen.insert(u32_at(buf, off));
+        }
+    }
+    Ok(seen.into_iter().collect())
+}
+
 /* -------------------------------------------------------------------------
    Step 1: the bytes
    ------------------------------------------------------------------------- */
