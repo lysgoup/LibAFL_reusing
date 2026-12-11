@@ -40,6 +40,24 @@ pub use stage::{Ablation, ReusingStage};
 /// the first values a site gets are the ones its pool entry was derived for.
 pub const TRIES_PER_RANGE_SET: usize = 3;
 
+/// How many pool values a range set gets in a row, rarest set first, before
+/// the visit moves on; the budget ([`TRIES_PER_RANGE_SET`] per live set) is
+/// unchanged, only how it is split. Simulated over scheduling-test's
+/// branch-opening writes (their bucket depth is 15-28% in, median 84-260
+/// values; a winning set ranks 3rd-9th by rarity in its seed), 32 cut the
+/// visits needed to reach the winning value on every benchmark checked
+/// (freetype2 median 29 -> 5, libxslt 87 -> 9, libpcap 8 -> 4); 128 and up
+/// sank the budget into the one or two rarest sets and was slower on the
+/// small benchmarks.
+pub const RARE_DEPTH: usize = 32;
+
+/// Extra values a set gets, in the same visit, each time one of its tries
+/// adds a corpus entry: a site comparing against a keyword table opens a
+/// different branch per keyword (freetype2's tar pax_attribute set opened
+/// three branches with entries 83, 84, 85). 32 covers the 90th percentile of
+/// the gap between consecutive successes in one set on freetype2 (31).
+pub const RARE_EXTEND: usize = 32;
+
 /// Floor and ceiling on a single visit's execution budget.
 ///
 /// The floor keeps a visit worthwhile for an input whose taint covers only a

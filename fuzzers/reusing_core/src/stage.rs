@@ -32,7 +32,7 @@ use crate::{
     origin::{PendingOrigin, PendingWrite},
     pool::ReusingPool,
     rarity::SiteFreq,
-    MAX_EXEC, MIN_EXEC, TRIES_PER_RANGE_SET,
+    MAX_EXEC, MIN_EXEC, RARE_DEPTH, RARE_EXTEND, TRIES_PER_RANGE_SET,
 };
 
 /// See the module docs.
@@ -96,6 +96,9 @@ pub struct StageStats {
     pub retired: u64,
     /// Testcases passed over for having no `.dtaint`.
     pub no_taint: u64,
+    /// Tries that added a corpus entry; each one extended its set's
+    /// allowance by [`RARE_EXTEND`].
+    pub finds: u64,
 }
 
 impl<E, EM, Z> ReusingStage<E, EM, Z> {
@@ -179,12 +182,13 @@ where
         // the early exits below still shows up as no_taint/retired counts.
         if self.stats.calls % 200 == 1 {
             log::info!(
-                "reusing: calls={} visits={} execs={} retired={} no_taint={}",
+                "reusing: calls={} visits={} execs={} retired={} no_taint={} finds={}",
                 self.stats.calls,
                 self.stats.visits,
                 self.stats.execs,
                 self.stats.retired,
-                self.stats.no_taint
+                self.stats.no_taint,
+                self.stats.finds
             );
         }
 
@@ -210,12 +214,9 @@ where
             })
             .collect();
 
-        // Rarest site first. On a corpus big enough that the campaign never
-        // tries every set, the visiting order decides which sets get tried at
-        // all, and the branch-opening writes sit overwhelmingly on rare sites
-        // (see crate::rarity). A pure reordering: common sets still follow in
-        // the same round-robin, their cursors intact, so nothing is starved
-        // -- only deferred.
+        // Rarest site first (see crate::rarity), so the depth-first spending
+        // below goes to rare sets before common ones. Common sets keep their
+        // cursors and come up in later laps or visits: deferred, not starved.
         live.sort_by_key(|l| l.rarity);
 
         // Budget is per live set, not per site: sites reading the same bytes
@@ -243,14 +244,19 @@ where
         let mut scratch = original.clone();
         let mut spent = 0usize;
 
-        // Round-robin. The second and later laps only matter when some sets
-        // ran dry early: with every set still holding values, the first lap
-        // spends the budget exactly, in one pass over the array.
+        // Rarest set first, RARE_DEPTH values in a row each, RARE_EXTEND more
+        // whenever a try adds a corpus entry; then the next set, and around
+        // again while budget is left. The budget is the round-robin one: what
+        // changes is that a rare set's cursor gets deep in one visit instead
+        // of three values per visit (a branch-opening value sits a median of
+        // 84-260 entries into its bucket -- tens of visits away at 3 a visit).
         'budget: while spent < total {
             let mut progressed = false;
 
             for live in &mut live {
-                for _ in 0..TRIES_PER_RANGE_SET {
+                let mut allowance = RARE_DEPTH;
+                while allowance > 0 {
+                    allowance -= 1;
                     if spent == total {
                         break 'budget;
                     }
@@ -307,10 +313,15 @@ where
                     advance_saved_cursor(state, live.set_idx)?;
 
                     apply(scratch.bytes_mut(), ranges, segs);
-                    fuzzer.evaluate_input(state, executor, manager, scratch.clone())?;
+                    let (_, added) =
+                        fuzzer.evaluate_input(state, executor, manager, scratch.clone())?;
                     restore(scratch.bytes_mut(), original.bytes(), ranges);
 
                     spent += 1;
+                    if added.is_some() {
+                        self.stats.finds += 1;
+                        allowance += RARE_EXTEND;
+                    }
                 }
             }
 
