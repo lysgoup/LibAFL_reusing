@@ -49,6 +49,18 @@ pub const MIN_EXEC: usize = 256;
 /// See [`MIN_EXEC`].
 pub const MAX_EXEC: usize = 8192;
 
+/// Restarts the stage takes on one testcase before it gives that testcase up
+/// for good, the cap LibAFL's own stages put on a restart loop.
+///
+/// The cursors survive a restart but a visit's spent count does not, so a
+/// restarted visit gets a fresh budget. On a slow input whose tries time out
+/// more often than a visit can finish, that never ends: libxml2's 40 KB
+/// `<a>`-nested seed runs 0.45 s an execution, its new-scan taint (1.4 MB,
+/// 17x the old scan's) lifts the budget to the ceiling, about an hour of
+/// executions, and a timeout restarted the process every ~15 min, so two of
+/// three trials sat on that one seed from hour 6 on.
+pub const MAX_RESTARTS: usize = 3;
+
 /// Energy multiplier for an entry this campaign found itself.
 ///
 /// Reusing saturates early (measured on objdump: 88% of its 24 h coverage gain
