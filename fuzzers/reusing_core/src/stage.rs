@@ -19,10 +19,11 @@ use core::{marker::PhantomData, ops::Range};
 use std::{collections::HashMap, path::PathBuf};
 
 use libafl::{
+    corpus::HasCurrentCorpusId,
     inputs::{HasMutatorBytes, Input},
-    stages::Stage,
+    stages::{RetryCountRestartHelper, Stage},
     state::{HasCorpus, HasCurrentTestcase, HasRand, UsesState},
-    Error, Evaluator, HasMetadata,
+    Error, Evaluator, HasMetadata, HasNamedMetadata,
 };
 use libafl_bolts::rands::Rand;
 
@@ -32,8 +33,11 @@ use crate::{
     origin::{PendingOrigin, PendingWrite},
     pool::ReusingPool,
     rarity::SiteFreq,
-    MAX_EXEC, MIN_EXEC, RARE_DEPTH, RARE_EXTEND, TRIES_PER_RANGE_SET,
+    MAX_EXEC, MAX_RESTARTS, MIN_EXEC, RARE_DEPTH, RARE_EXTEND, TRIES_PER_RANGE_SET,
 };
+
+/// Key of the stage's restart counter in the state's named metadata.
+const RESTART_HELPER_NAME: &str = "ReusingStage";
 
 /// See the module docs.
 #[derive(Debug)]
@@ -164,7 +168,12 @@ where
     E: UsesState,
     EM: UsesState<State = Self::State>,
     Z: Evaluator<E, EM, State = Self::State>,
-    Self::State: HasCorpus + HasRand + HasMetadata + HasCurrentTestcase<Self::Input>,
+    Self::State: HasCorpus
+        + HasRand
+        + HasMetadata
+        + HasNamedMetadata
+        + HasCurrentCorpusId
+        + HasCurrentTestcase<Self::Input>,
     Self::Input: HasMutatorBytes + Clone,
 {
     fn perform(
@@ -349,17 +358,18 @@ where
         Ok(())
     }
 
-    fn should_restart(&mut self, _state: &mut Self::State) -> Result<bool, Error> {
-        // Cursors live on the testcase, move past a try before it runs, and
-        // never move back, so a restart resumes after the try that killed the
-        // process with no extra tracking. Every restart has spent at least
-        // that one try, so a testcase whose tries keep crashing still runs
-        // out of them.
-        Ok(true)
+    fn should_restart(&mut self, state: &mut Self::State) -> Result<bool, Error> {
+        // Cursors live on the testcase and move past a try before it runs, so
+        // a restart resumes after the try that killed the process. That alone
+        // does not end a restart loop: the visit's budget starts over, and on
+        // a slow input it outlasts the gap between timeouts (see
+        // MAX_RESTARTS). Past the cap the testcase is skipped by this stage
+        // from then on, as LibAFL's own stages do.
+        RetryCountRestartHelper::should_restart(state, RESTART_HELPER_NAME, MAX_RESTARTS)
     }
 
-    fn clear_progress(&mut self, _state: &mut Self::State) -> Result<(), Error> {
-        Ok(())
+    fn clear_progress(&mut self, state: &mut Self::State) -> Result<(), Error> {
+        RetryCountRestartHelper::clear_progress(state, RESTART_HELPER_NAME)
     }
 }
 
